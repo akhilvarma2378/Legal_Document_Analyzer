@@ -1,71 +1,64 @@
-"""
-Graph nodes — each function receives and returns GraphState.
-
-"""
-
-from __future__ import annotations
-
-import json
-from typing import Any
-
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
+from state import LegalReviewState
+from vector_store import get_retriever
 
+llm = ChatOpenAI(temperature=0, model="gpt-4o-mini")
+retriever = get_retriever()
 
-def get_llm(temperature: float = 0.0):
-    return ChatOpenAI(
-        model="gpt-4o",        
-        temperature=temperature,
-    )
+def extract_clauses(state: LegalReviewState):
+    """Breaks the contract text down into manageable clauses."""
+    print("--- NODE: Extracting Clauses ---")
+    contract = state["contract_text"]
+    
+    clauses = [c.strip() for c in contract.split("\n\n") if c.strip()]
+    
+    return {"extracted_clauses": clauses}
 
+def retrieve_precedents(state: LegalReviewState):
+    """RAG Step: Fetches relevant legal precedents based on the user's query."""
+    print("--- NODE: Retrieving Precedents ---")
+    query = state.get("user_query", "What are the standard terms and risks for this contract?")
+    
+    docs = retriever.invoke(query)
+    return {"retrieved_precedents": docs}
 
+def analyze_risks(state: LegalReviewState):
+    """LLM Step: Compares the current contract against retrieved precedents."""
+    print("--- NODE: Analyzing Risks ---")
+    
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", "You are an expert legal AI assistant. Compare the provided contract clauses against the established legal precedents. Identify any risks, discrepancies, or missing protections. Be clear and concise."),
+        ("user", "CONTRACT CLAUSES:\n{clauses}\n\nLEGAL PRECEDENTS:\n{precedents}")
+    ])
+    
+    chain = prompt | llm
+    
+    
+    precedent_text = "\n".join([f"- {doc.page_content}" for doc in state["retrieved_precedents"]])
+    clauses_text = "\n".join([f"- {clause}" for clause in state["extracted_clauses"]])
+    
+ 
+    result = chain.invoke({
+        "clauses": clauses_text,
+        "precedents": precedent_text
+    })
+    
+    return {"identified_risks": [result.content]}
 
-# NODE 1 — Document intake
-
-INTAKE_SYSTEM_PROMPT = """\
-You are a legal document parser.  Given raw contract text, extract:
-1. contract_type (NDA | MSA | SaaS | Employment | Licensing | Other)
-2. parties involved (list of names / entities)
-3. effective_date
-4. governing_law
-5. a plain-English summary (3-4 sentences)
-
-Respond ONLY with valid JSON matching this schema:
-{{
-  "contract_type": "...",
-  "parties": ["..."],
-  "effective_date": "...",
-  "governing_law": "...",
-  "summary": "..."
-}}
-"""
-
-
-def intake_node(state: GraphState) -> dict[str, Any]:
-    """Parse the uploaded contract and populate metadata."""
-
-    llm = get_llm()
-    messages = [
-        SystemMessage(content=INTAKE_SYSTEM),
-        HumanMessage(content=f"Contract text:\n\n{state['contract_text'][:8000]}"),
-    ]
-    response = llm.invoke(messages)
-
-    try:
-        metadata = json.loads(response.content)
-    except json.JSONDecodeError:
-        metadata = {
-            "contract_type": "Unknown",
-            "parties": [],
-            "effective_date": "Unknown",
-            "governing_law": "Unknown",
-            "summary": response.content,
-        }
-
-    return {
-        "contract_metadata": metadata,
-        "messages": [
-            AIMessage(content=f"Document parsed. Type: {metadata.get('contract_type', 'Unknown')}. "
-                      f"Parties: {', '.join(metadata.get('parties', []))}.")
-        ],
-    }
+def generate_report(state: LegalReviewState):
+    """Compiles the final state data into a clean report format."""
+    print("--- NODE: Generating Final Report ---")
+    
+    report = "### ⚖️ Legal Review Report\n\n"
+    
+    report += "**Original Clauses Analyzed:**\n"
+    for clause in state["extracted_clauses"]:
+         report += f"- {clause}\n"
+    report += "\n"
+    
+    report += "**Identified Risks & Recommendations:**\n"
+    for risk in state["identified_risks"]:
+        report += f"{risk}\n"
+        
+    return {"final_report": report}
